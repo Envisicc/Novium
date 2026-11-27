@@ -4,48 +4,50 @@ import os
 from threading import Thread
 from flask import Flask
 from datetime import timedelta
-from motor.motor_asyncio import AsyncIOMotorClient
+from upstash_redis.asyncio import Redis
 
 # --- Flask Web Server ---
 app = Flask('')
-
 @app.route('/')
-def home():
-    return "Bot is alive!"
-
+def home(): return "Bot is alive!"
 def run_web_server():
-    port = int(os.environ.get("PORT", 8080))
-    app.run(host='0.0.0.0', port=port)
-
+    app.run(host='0.0.0.0', port=int(os.environ.get("PORT", 8080)))
 def keep_alive():
-    t = Thread(target=run_web_server)
-    t.start()
+    Thread(target=run_web_server).start()
 
-# --- Database Setup ---
-MONGO_URI = os.getenv("MONGO_URI")
-db_client = AsyncIOMotorClient(MONGO_URI)
-db = db_client.discord_bot
+# --- Redis Database Setup ---
+redis = Redis(
+    url=os.getenv("UPSTASH_REDIS_REST_URL"),
+    token=os.getenv("UPSTASH_REDIS_REST_TOKEN")
+)
 
 # --- Bot Setup ---
 intents = discord.Intents.default()
 intents.message_content = True
 intents.reactions = True
 intents.members = True
-
 bot = commands.Bot(command_prefix="!", intents=intents)
 
 @bot.event
 async def on_ready():
     print(f'Logged in as {bot.user}')
 
+# --- Error Handler ---
+@bot.event
+async def on_command_error(ctx, error):
+    if isinstance(error, commands.MissingPermissions):
+        await ctx.send(f"❌ You need the `{', '.join(error.missing_permissions)}` permission.")
+    elif isinstance(error, commands.MemberNotFound):
+        await ctx.send("❌ I couldn't find that user. @mention them.")
+    elif isinstance(error, commands.MissingRequiredArgument):
+        await ctx.send(f"❌ Missing argument: `{error.param.name}`.")
+    else:
+        await ctx.send(f"⚠️ Error: `{error}`")
+        print(error)
+
 # --- Database Helper ---
 async def update_stat(user_id, action):
-    user_id = str(user_id)
-    await db.stats.update_one(
-        {"user_id": user_id},
-        {"$inc": {action: 1}},
-        upsert=True
-    )
+    await redis.hincrby(f"stats:{user_id}", action, 1)
 
 # --- Moderation Commands ---
 @bot.command()
@@ -53,25 +55,18 @@ async def update_stat(user_id, action):
 async def warn(ctx, member: discord.Member, *, reason="No reason provided"):
     if member.bot: return
     
-    # Push warning to database
-    await db.warnings.update_one(
-        {"user_id": str(member.id)},
-        {"$push": {"warns": {"mod": ctx.author.id, "reason": reason}}},
-        upsert=True
-    )
-    
+    warn_data = f"{ctx.author.id}|{reason}"
+    await redis.rpush(f"warns:{member.id}", warn_data)
     await update_stat(ctx.author.id, "warn")
     
-    # Get total warns for this user
-    user_data = await db.warnings.find_one({"user_id": str(member.id)})
-    total_warns = len(user_data.get("warns", []))
+    total_warns = await redis.llen(f"warns:{member.id}")
 
     try:
         await member.send(f"You have been warned in {ctx.guild.name} for: {reason}")
-    except discord.Forbidden:
+    except:
         pass
         
-    await ctx.send(f"⚠️ {member.mention} has been warned. Reason: {reason} (Total warns: {total_warns})")
+    await ctx.send(f"⚠️ {member.mention} warned. Reason: {reason} (Total warns: {total_warns})")
 
 @bot.command()
 @commands.has_permissions(moderate_members=True)
@@ -81,9 +76,9 @@ async def mute(ctx, member: discord.Member, minutes: int = 10, *, reason="No rea
     try:
         await member.timeout(duration, reason=reason)
         await update_stat(ctx.author.id, "mute")
-        await ctx.send(f"🔇 {member.mention} has been muted for {minutes} minutes. Reason: {reason}")
-    except discord.Forbidden:
-        await ctx.send("❌ I don't have permission to mute this user.")
+        await ctx.send(f"🔇 {member.mention} muted for {minutes}m. Reason: {reason}")
+    except:
+        await ctx.send("❌ I can't mute this user. Check my role position.")
 
 @bot.command()
 @commands.has_permissions(kick_members=True)
@@ -92,9 +87,9 @@ async def kick(ctx, member: discord.Member, *, reason="No reason provided"):
     try:
         await member.kick(reason=reason)
         await update_stat(ctx.author.id, "kick")
-        await ctx.send(f"👢 {member.name} has been kicked. Reason: {reason}")
-    except discord.Forbidden:
-        await ctx.send("❌ I don't have permission to kick this user.")
+        await ctx.send(f"👢 {member.name} kicked. Reason: {reason}")
+    except:
+        await ctx.send("❌ I can't kick this user.")
 
 @bot.command()
 @commands.has_permissions(ban_members=True)
@@ -103,24 +98,26 @@ async def ban(ctx, member: discord.Member, *, reason="No reason provided"):
     try:
         await member.ban(reason=reason)
         await update_stat(ctx.author.id, "ban")
-        await ctx.send(f"🔨 {member.name} has been banned. Reason: {reason}")
-    except discord.Forbidden:
-        await ctx.send("❌ I don't have permission to ban this user.")
+        await ctx.send(f"🔨 {member.name} banned. Reason: {reason}")
+    except:
+        await ctx.send("❌ I can't ban this user.")
 
 @bot.command()
 async def ms(ctx, member: discord.Member = None):
     target = member or ctx.author
     
-    # Fetch stats from database
-    stats = await db.stats.find_one({"user_id": str(target.id)})
-    if not stats:
-        stats = {"warn": 0, "mute": 0, "kick": 0, "ban": 0}
+    stats = await redis.hgetall(f"stats:{target.id}")
+    
+    warns = stats.get("warn", 0) if stats else 0
+    mutes = stats.get("mute", 0) if stats else 0
+    kicks = stats.get("kick", 0) if stats else 0
+    bans = stats.get("ban", 0) if stats else 0
     
     embed = discord.Embed(title=f"Mod Stats: {target.name}", color=discord.Color.blue())
-    embed.add_field(name="Warns", value=stats.get("warn", 0), inline=True)
-    embed.add_field(name="Mutes", value=stats.get("mute", 0), inline=True)
-    embed.add_field(name="Kicks", value=stats.get("kick", 0), inline=True)
-    embed.add_field(name="Bans", value=stats.get("ban", 0), inline=True)
+    embed.add_field(name="Warns", value=warns, inline=True)
+    embed.add_field(name="Mutes", value=mutes, inline=True)
+    embed.add_field(name="Kicks", value=kicks, inline=True)
+    embed.add_field(name="Bans", value=bans, inline=True)
     
     await ctx.send(embed=embed)
 
@@ -148,9 +145,12 @@ async def on_raw_reaction_add(payload):
                 try:
                     await payload.member.add_roles(role)
                 except discord.Forbidden:
-                    print("Error: Missing permissions to assign role.")
+                    print("Missing permissions for role assignment")
 
-# --- Start Everything ---
+@bot.command()
+async def ping(ctx):
+    await ctx.send("Pong!")
+
 if __name__ == "__main__":
     keep_alive()
     bot.run(os.getenv("DISCORD_TOKEN"))
