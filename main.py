@@ -5,6 +5,8 @@ from threading import Thread
 from flask import Flask
 from datetime import timedelta
 from upstash_redis.asyncio import Redis
+print(f"DEBUG - URL: {os.getenv('UPSTASH_REDIS_REST_URL')}")
+print(f"DEBUG - TOKEN: {os.getenv('UPSTASH_REDIS_REST_TOKEN')[:5]}...")
 
 # --- Flask Web Server ---
 app = Flask('')
