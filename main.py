@@ -42,7 +42,17 @@ async def sync_from_github():
                 data = await res.json()
                 db_sha = data['sha']
                 content = base64.b64decode(data['content']).decode('utf-8')
-                db_data = json.loads(content)
+                loaded_data = json.loads(content)
+                
+                # Ensure the dictionary has the correct structure
+                if not isinstance(loaded_data, dict):
+                    loaded_data = {}
+                if "stats" not in loaded_data:
+                    loaded_data["stats"] = {}
+                if "warns" not in loaded_data:
+                    loaded_data["warns"] = {}
+                    
+                db_data = loaded_data
                 print("Successfully loaded data from GitHub.")
             elif res.status == 404:
                 db_data = {"stats": {}, "warns": {}}
@@ -156,7 +166,6 @@ async def mute(ctx, member: discord.Member, duration: str = "10m", *, reason="No
     global is_dirty
     if member.bot: return
     
-    # Parse time (1s, 5m, 1h, 1d)
     match = re.match(r"(\d+)([smhd])", duration.lower())
     if not match:
         await ctx.send("❌ Invalid duration. Use `10s`, `5m`, `1h`, or `1d`.")
@@ -197,7 +206,6 @@ async def mute(ctx, member: discord.Member, duration: str = "10m", *, reason="No
         embed.add_field(name="Reason", value=reason, inline=False)
         await ctx.send(embed=embed)
         
-        # Auto-Unmute Timer
         if seconds > 0:
             await asyncio.sleep(seconds)
             if muted_role in member.roles:
