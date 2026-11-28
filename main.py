@@ -29,7 +29,6 @@ HEADERS = {
     "Accept": "application/vnd.github.v3+json"
 }
 
-# The in-memory cache
 db_data = {"stats": {}, "warns": {}}
 db_sha = None
 is_dirty = False
@@ -45,7 +44,6 @@ async def sync_from_github():
                 db_data = json.loads(content)
                 print("Successfully loaded data from GitHub.")
             elif res.status == 404:
-                print("No database file found on GitHub. Starting fresh.")
                 db_data = {"stats": {}, "warns": {}}
             else:
                 print(f"GitHub error: {res.status}")
@@ -87,7 +85,7 @@ bot = commands.Bot(command_prefix="!", intents=intents)
 @bot.event
 async def on_ready():
     print(f'Logged in as {bot.user}')
-    await sync_from_github() # Pull latest data on boot
+    await sync_from_github()
     if not auto_sync.is_running():
         auto_sync.start()
 
@@ -110,17 +108,15 @@ async def warn(ctx, member: discord.Member, *, reason="No reason provided"):
     uid = str(member.id)
     mid = str(ctx.author.id)
     
-    # 1. Update Stats (RAM)
     if mid not in db_data["stats"]:
         db_data["stats"][mid] = {"warn": 0, "mute": 0, "kick": 0, "ban": 0}
     db_data["stats"][mid]["warn"] += 1
     
-    # 2. Update Warns (RAM)
     if uid not in db_data["warns"]:
         db_data["warns"][uid] = []
     db_data["warns"][uid].append({"mod": mid, "reason": reason})
     
-    is_dirty = True # Mark for next GitHub sync
+    is_dirty = True
     
     try:
         await member.send(f"You have been warned in {ctx.guild.name} for: {reason}")
@@ -128,6 +124,89 @@ async def warn(ctx, member: discord.Member, *, reason="No reason provided"):
         pass
         
     await ctx.send(f"⚠️ {member.mention} warned. Reason: {reason} (Total warns: {len(db_data['warns'][uid])})")
+
+@bot.command()
+@commands.has_permissions(kick_members=True)
+async def unwarn(ctx, member: discord.Member):
+    global is_dirty
+    uid = str(member.id)
+    
+    if uid in db_data["warns"] and len(db_data["warns"][uid]) > 0:
+        removed = db_data["warns"][uid].pop()
+        is_dirty = True
+        await ctx.send(f"✅ Removed 1 warning from {member.mention}. (Remaining: {len(db_data['warns'][uid])})")
+    else:
+        await ctx.send(f"❌ {member.mention} has no warnings to remove.")
+
+@bot.command()
+@commands.has_permissions(moderate_members=True)
+async def mute(ctx, member: discord.Member, minutes: int = 10, *, reason="No reason provided"):
+    global is_dirty
+    if member.bot: return
+    duration = timedelta(minutes=minutes)
+    try:
+        await member.timeout(duration, reason=reason)
+        mid = str(ctx.author.id)
+        if mid not in db_data["stats"]:
+            db_data["stats"][mid] = {"warn": 0, "mute": 0, "kick": 0, "ban": 0}
+        db_data["stats"][mid]["mute"] += 1
+        is_dirty = True
+        await ctx.send(f"🔇 {member.mention} muted for {minutes}m. Reason: {reason}")
+    except:
+        await ctx.send("❌ I can't mute this user. Check my role position.")
+
+@bot.command()
+@commands.has_permissions(moderate_members=True)
+async def unmute(ctx, member: discord.Member):
+    try:
+        await member.timeout(None)
+        await ctx.send(f"🔊 {member.mention} has been unmuted.")
+    except:
+        await ctx.send("❌ I can't unmute this user.")
+
+@bot.command()
+@commands.has_permissions(kick_members=True)
+async def kick(ctx, member: discord.Member, *, reason="No reason provided"):
+    global is_dirty
+    if member.bot: return
+    try:
+        await member.kick(reason=reason)
+        mid = str(ctx.author.id)
+        if mid not in db_data["stats"]:
+            db_data["stats"][mid] = {"warn": 0, "mute": 0, "kick": 0, "ban": 0}
+        db_data["stats"][mid]["kick"] += 1
+        is_dirty = True
+        await ctx.send(f"👢 {member.name} kicked. Reason: {reason}")
+    except:
+        await ctx.send("❌ I can't kick this user.")
+
+@bot.command()
+@commands.has_permissions(ban_members=True)
+async def ban(ctx, member: discord.Member, *, reason="No reason provided"):
+    global is_dirty
+    if member.bot: return
+    try:
+        await member.ban(reason=reason)
+        mid = str(ctx.author.id)
+        if mid not in db_data["stats"]:
+            db_data["stats"][mid] = {"warn": 0, "mute": 0, "kick": 0, "ban": 0}
+        db_data["stats"][mid]["ban"] += 1
+        is_dirty = True
+        await ctx.send(f"🔨 {member.name} banned. Reason: {reason}")
+    except:
+        await ctx.send("❌ I can't ban this user.")
+
+@bot.command()
+@commands.has_permissions(ban_members=True)
+async def unban(ctx, user_id: int, *, reason="No reason provided"):
+    try:
+        user = discord.Object(id=user_id)
+        await ctx.guild.unban(user, reason=reason)
+        await ctx.send(f"✅ Unbanned user ID: {user_id}. Reason: {reason}")
+    except discord.NotFound:
+        await ctx.send(f"❌ User with ID {user_id} is not banned.")
+    except Exception as e:
+        await ctx.send(f"❌ Error: {e}")
 
 @bot.command()
 async def ms(ctx, member: discord.Member = None):
@@ -142,7 +221,31 @@ async def ms(ctx, member: discord.Member = None):
     
     await ctx.send(embed=embed)
 
-# (Add your mute, kick, ban, verify commands here, using the same RAM update method)
+# --- Verification Feature ---
+@bot.command()
+@commands.has_permissions(administrator=True)
+async def setup_verify(ctx):
+    if ctx.author.bot: return
+    embed = discord.Embed(
+        title="Verification",
+        description="React with ✅ to verify and gain access!",
+        color=discord.Color.green()
+    )
+    msg = await ctx.send(embed=embed)
+    await msg.add_reaction("✅")
+
+@bot.event
+async def on_raw_reaction_add(payload):
+    if payload.member.bot: return
+    if str(payload.emoji) == "✅":
+        guild = bot.get_guild(payload.guild_id)
+        if guild:
+            role = discord.utils.get(guild.roles, name="Verified")
+            if role:
+                try:
+                    await payload.member.add_roles(role)
+                except discord.Forbidden:
+                    pass
 
 # --- Start Everything ---
 if __name__ == "__main__":
