@@ -5,11 +5,11 @@ import json
 import base64
 import aiohttp
 import asyncio
+import re
 from threading import Thread
 from flask import Flask
-from datetime import timedelta
 
-# --- Flask Web Server ---
+# --- Flask Web Server for UptimeRobot ---
 app = Flask('')
 @app.route('/')
 def home(): return "Bot is alive!"
@@ -20,7 +20,7 @@ def keep_alive():
 
 # --- GitHub Database Setup ---
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
-GITHUB_REPO = "YourUsername/novium-db" # CHANGE THIS
+GITHUB_REPO = "Envisicc/novium-db"
 GITHUB_BRANCH = "main"
 DB_FILE = "data.json"
 
@@ -46,8 +46,9 @@ async def sync_from_github():
                 print("Successfully loaded data from GitHub.")
             elif res.status == 404:
                 db_data = {"stats": {}, "warns": {}}
+                print("No data.json found. Starting fresh.")
             else:
-                print(f"GitHub error: {res.status}")
+                print(f"GitHub error loading data: {res.status}")
 
 async def sync_to_github():
     global db_sha, is_dirty
@@ -96,6 +97,8 @@ async def on_command_error(ctx, error):
         await ctx.send(f"❌ You need the `{', '.join(error.missing_permissions)}` permission.")
     elif isinstance(error, commands.MemberNotFound):
         await ctx.send("❌ I couldn't find that user. @mention them.")
+    elif isinstance(error, commands.BadArgument):
+        await ctx.send("❌ Invalid argument. Check the command usage.")
     else:
         await ctx.send(f"⚠️ Error: `{error}`")
 
@@ -149,10 +152,29 @@ async def unwarn(ctx, member: discord.Member):
 
 @bot.command()
 @commands.has_permissions(moderate_members=True)
-async def mute(ctx, member: discord.Member, minutes: int = 10, *, reason="No reason provided"):
+async def mute(ctx, member: discord.Member, duration: str = "10m", *, reason="No reason provided"):
     global is_dirty
     if member.bot: return
     
+    # Parse time (1s, 5m, 1h, 1d)
+    match = re.match(r"(\d+)([smhd])", duration.lower())
+    if not match:
+        await ctx.send("❌ Invalid duration. Use `10s`, `5m`, `1h`, or `1d`.")
+        return
+    
+    amount = int(match.group(1))
+    unit = match.group(2)
+    
+    seconds = 0
+    if unit == 's': seconds = amount
+    elif unit == 'm': seconds = amount * 60
+    elif unit == 'h': seconds = amount * 3600
+    elif unit == 'd': seconds = amount * 86400
+    
+    duration_text = f"{amount} {unit.replace('s', ' second').replace('m', ' minute').replace('h', ' hour').replace('d', ' day')}"
+    if amount > 1:
+        duration_text += "s"
+        
     muted_role = discord.utils.get(ctx.guild.roles, name="Muted")
     if not muted_role:
         muted_role = await ctx.guild.create_role(name="Muted", color=discord.Color.dark_gray())
@@ -170,13 +192,14 @@ async def mute(ctx, member: discord.Member, minutes: int = 10, *, reason="No rea
         
         embed = discord.Embed(title="🔇 User Muted", color=discord.Color.red())
         embed.add_field(name="User", value=member.mention, inline=True)
-        embed.add_field(name="Duration", value=f"{minutes} minutes", inline=True)
+        embed.add_field(name="Duration", value=duration_text, inline=True)
         embed.add_field(name="Moderator", value=ctx.author.mention, inline=True)
         embed.add_field(name="Reason", value=reason, inline=False)
         await ctx.send(embed=embed)
         
-        if minutes > 0:
-            await asyncio.sleep(minutes * 60)
+        # Auto-Unmute Timer
+        if seconds > 0:
+            await asyncio.sleep(seconds)
             if muted_role in member.roles:
                 await member.remove_roles(muted_role, reason="Mute duration expired")
                 
