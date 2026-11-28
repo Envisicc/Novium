@@ -4,6 +4,7 @@ import os
 import json
 import base64
 import aiohttp
+import asyncio
 from threading import Thread
 from flask import Flask
 from datetime import timedelta
@@ -123,7 +124,12 @@ async def warn(ctx, member: discord.Member, *, reason="No reason provided"):
     except:
         pass
         
-    await ctx.send(f"⚠️ {member.mention} warned. Reason: {reason} (Total warns: {len(db_data['warns'][uid])})")
+    embed = discord.Embed(title="⚠️ User Warned", color=discord.Color.orange())
+    embed.add_field(name="User", value=member.mention, inline=True)
+    embed.add_field(name="Moderator", value=ctx.author.mention, inline=True)
+    embed.add_field(name="Reason", value=reason, inline=False)
+    embed.add_field(name="Total Warns", value=str(len(db_data['warns'][uid])), inline=False)
+    await ctx.send(embed=embed)
 
 @bot.command()
 @commands.has_permissions(kick_members=True)
@@ -132,9 +138,12 @@ async def unwarn(ctx, member: discord.Member):
     uid = str(member.id)
     
     if uid in db_data["warns"] and len(db_data["warns"][uid]) > 0:
-        removed = db_data["warns"][uid].pop()
+        db_data["warns"][uid].pop()
         is_dirty = True
-        await ctx.send(f"✅ Removed 1 warning from {member.mention}. (Remaining: {len(db_data['warns'][uid])})")
+        embed = discord.Embed(title="✅ Warning Removed", color=discord.Color.green())
+        embed.add_field(name="User", value=member.mention, inline=True)
+        embed.add_field(name="Remaining Warns", value=str(len(db_data['warns'][uid])), inline=True)
+        await ctx.send(embed=embed)
     else:
         await ctx.send(f"❌ {member.mention} has no warnings to remove.")
 
@@ -143,26 +152,57 @@ async def unwarn(ctx, member: discord.Member):
 async def mute(ctx, member: discord.Member, minutes: int = 10, *, reason="No reason provided"):
     global is_dirty
     if member.bot: return
-    duration = timedelta(minutes=minutes)
+    
+    muted_role = discord.utils.get(ctx.guild.roles, name="Muted")
+    if not muted_role:
+        muted_role = await ctx.guild.create_role(name="Muted", color=discord.Color.dark_gray())
+        for channel in ctx.guild.channels:
+            await channel.set_permissions(muted_role, send_messages=False, speak=False, add_reactions=False)
+
     try:
-        await member.timeout(duration, reason=reason)
+        await member.add_roles(muted_role, reason=reason)
+        
         mid = str(ctx.author.id)
         if mid not in db_data["stats"]:
             db_data["stats"][mid] = {"warn": 0, "mute": 0, "kick": 0, "ban": 0}
         db_data["stats"][mid]["mute"] += 1
         is_dirty = True
-        await ctx.send(f"🔇 {member.mention} muted for {minutes}m. Reason: {reason}")
-    except:
-        await ctx.send("❌ I can't mute this user. Check my role position.")
+        
+        embed = discord.Embed(title="🔇 User Muted", color=discord.Color.red())
+        embed.add_field(name="User", value=member.mention, inline=True)
+        embed.add_field(name="Duration", value=f"{minutes} minutes", inline=True)
+        embed.add_field(name="Moderator", value=ctx.author.mention, inline=True)
+        embed.add_field(name="Reason", value=reason, inline=False)
+        await ctx.send(embed=embed)
+        
+        if minutes > 0:
+            await asyncio.sleep(minutes * 60)
+            if muted_role in member.roles:
+                await member.remove_roles(muted_role, reason="Mute duration expired")
+                
+    except discord.Forbidden:
+        await ctx.send("❌ I can't mute this user. Check my role hierarchy.")
 
 @bot.command()
 @commands.has_permissions(moderate_members=True)
-async def unmute(ctx, member: discord.Member):
+async def unmute(ctx, member: discord.Member, *, reason="No reason provided"):
+    if member.bot: return
+    
+    muted_role = discord.utils.get(ctx.guild.roles, name="Muted")
+    if not muted_role or muted_role not in member.roles:
+        await ctx.send(f"❌ {member.mention} is not muted.")
+        return
+
     try:
-        await member.timeout(None)
-        await ctx.send(f"🔊 {member.mention} has been unmuted.")
-    except:
-        await ctx.send("❌ I can't unmute this user.")
+        await member.remove_roles(muted_role, reason=reason)
+        
+        embed = discord.Embed(title="🔊 User Unmuted", color=discord.Color.green())
+        embed.add_field(name="User", value=member.mention, inline=True)
+        embed.add_field(name="Moderator", value=ctx.author.mention, inline=True)
+        embed.add_field(name="Reason", value=reason, inline=False)
+        await ctx.send(embed=embed)
+    except discord.Forbidden:
+        await ctx.send("❌ I don't have permission to remove the Muted role.")
 
 @bot.command()
 @commands.has_permissions(kick_members=True)
@@ -176,8 +216,13 @@ async def kick(ctx, member: discord.Member, *, reason="No reason provided"):
             db_data["stats"][mid] = {"warn": 0, "mute": 0, "kick": 0, "ban": 0}
         db_data["stats"][mid]["kick"] += 1
         is_dirty = True
-        await ctx.send(f"👢 {member.name} kicked. Reason: {reason}")
-    except:
+        
+        embed = discord.Embed(title="👢 User Kicked", color=discord.Color.red())
+        embed.add_field(name="User", value=str(member), inline=True)
+        embed.add_field(name="Moderator", value=ctx.author.mention, inline=True)
+        embed.add_field(name="Reason", value=reason, inline=False)
+        await ctx.send(embed=embed)
+    except discord.Forbidden:
         await ctx.send("❌ I can't kick this user.")
 
 @bot.command()
@@ -192,8 +237,13 @@ async def ban(ctx, member: discord.Member, *, reason="No reason provided"):
             db_data["stats"][mid] = {"warn": 0, "mute": 0, "kick": 0, "ban": 0}
         db_data["stats"][mid]["ban"] += 1
         is_dirty = True
-        await ctx.send(f"🔨 {member.name} banned. Reason: {reason}")
-    except:
+        
+        embed = discord.Embed(title="🔨 User Banned", color=discord.Color.dark_red())
+        embed.add_field(name="User", value=str(member), inline=True)
+        embed.add_field(name="Moderator", value=ctx.author.mention, inline=True)
+        embed.add_field(name="Reason", value=reason, inline=False)
+        await ctx.send(embed=embed)
+    except discord.Forbidden:
         await ctx.send("❌ I can't ban this user.")
 
 @bot.command()
@@ -202,7 +252,12 @@ async def unban(ctx, user_id: int, *, reason="No reason provided"):
     try:
         user = discord.Object(id=user_id)
         await ctx.guild.unban(user, reason=reason)
-        await ctx.send(f"✅ Unbanned user ID: {user_id}. Reason: {reason}")
+        
+        embed = discord.Embed(title="✅ User Unbanned", color=discord.Color.green())
+        embed.add_field(name="User ID", value=str(user_id), inline=True)
+        embed.add_field(name="Moderator", value=ctx.author.mention, inline=True)
+        embed.add_field(name="Reason", value=reason, inline=False)
+        await ctx.send(embed=embed)
     except discord.NotFound:
         await ctx.send(f"❌ User with ID {user_id} is not banned.")
     except Exception as e:
@@ -213,7 +268,7 @@ async def ms(ctx, member: discord.Member = None):
     target = member or ctx.author
     stats = db_data["stats"].get(str(target.id), {"warn": 0, "mute": 0, "kick": 0, "ban": 0})
     
-    embed = discord.Embed(title=f"Mod Stats: {target.name}", color=discord.Color.blue())
+    embed = discord.Embed(title=f"📊 Mod Stats: {target.name}", color=discord.Color.blue())
     embed.add_field(name="Warns", value=stats["warn"], inline=True)
     embed.add_field(name="Mutes", value=stats["mute"], inline=True)
     embed.add_field(name="Kicks", value=stats["kick"], inline=True)
