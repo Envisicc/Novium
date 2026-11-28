@@ -44,7 +44,6 @@ async def sync_from_github():
                 content = base64.b64decode(data['content']).decode('utf-8')
                 loaded_data = json.loads(content)
                 
-                # Ensure the dictionary has the correct structure
                 if not isinstance(loaded_data, dict):
                     loaded_data = {}
                 if "stats" not in loaded_data:
@@ -184,11 +183,21 @@ async def mute(ctx, member: discord.Member, duration: str = "10m", *, reason="No
     if amount > 1:
         duration_text += "s"
         
+    # Check if the bot's role is high enough to assign the role
+    if ctx.guild.me.top_role <= member.top_role:
+        await ctx.send("❌ I cannot mute this user because their highest role is above or equal to my highest role.")
+        return
+
     muted_role = discord.utils.get(ctx.guild.roles, name="Muted")
     if not muted_role:
-        muted_role = await ctx.guild.create_role(name="Muted", color=discord.Color.dark_gray())
-        for channel in ctx.guild.channels:
+        muted_role = await ctx.guild.create_role(name="Muted", color=discord.Color.dark_gray(), reason="Mute role creation")
+    
+    # Force update permissions to ensure the role actually mutes them in all channels
+    for channel in ctx.guild.channels:
+        try:
             await channel.set_permissions(muted_role, send_messages=False, speak=False, add_reactions=False)
+        except:
+            pass
 
     try:
         await member.add_roles(muted_role, reason=reason)
