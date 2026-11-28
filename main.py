@@ -8,6 +8,10 @@ import asyncio
 import re
 from threading import Thread
 from flask import Flask
+from dotenv import load_dotenv
+
+# Load environment variables from .env file
+load_dotenv()
 
 # --- Flask Web Server for UptimeRobot ---
 app = Flask('')
@@ -44,6 +48,7 @@ async def sync_from_github():
                 content = base64.b64decode(data['content']).decode('utf-8')
                 loaded_data = json.loads(content)
                 
+                # Ensure the dictionary has the correct structure
                 if not isinstance(loaded_data, dict):
                     loaded_data = {}
                 if "stats" not in loaded_data:
@@ -183,7 +188,6 @@ async def mute(ctx, member: discord.Member, duration: str = "10m", *, reason="No
     if amount > 1:
         duration_text += "s"
         
-    # Check if the bot's role is high enough to assign the role
     if ctx.guild.me.top_role <= member.top_role:
         await ctx.send("❌ I cannot mute this user because their highest role is above or equal to my highest role.")
         return
